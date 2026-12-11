@@ -9,6 +9,7 @@ DocSync is a real-time collaborative document workspace for creating documents, 
 - Email/password account authentication
 - JWT-protected room and Yjs connections
 - Room ownership and authorized room joining
+- SQLite account and room metadata storage
 - Group chat with image attachment support
 - Editable document title
 - Copy room link or room code
