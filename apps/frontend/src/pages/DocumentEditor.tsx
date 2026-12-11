@@ -30,6 +30,7 @@ import {
     WidthType,
 } from "docx";
 import { jsPDF } from "jspdf";
+import DOMPurify from "dompurify";
 import { socketAtom } from "../atoms/socketAtom";
 import { userAtom } from "../atoms/userAtom";
 import { connectedUsersAtom } from "../atoms/connectedUsersAtom";
@@ -64,6 +65,13 @@ export const DocumentEditor = () => {
     // Track whether we're applying a remote update to avoid feedback loops
     const isRemoteUpdate = useRef(false);
 
+    const sanitizeEditorHtml = (html: string) =>
+        DOMPurify.sanitize(html, {
+            USE_PROFILES: { html: true },
+            ADD_TAGS: ["table", "thead", "tbody", "tfoot", "tr", "th", "td"],
+            ADD_ATTR: ["style", "colspan", "rowspan"],
+        });
+
     // ── Yjs setup ──────────────────────────────────────────────────────────────
     useEffect(() => {
         if (!roomId) return;
@@ -80,7 +88,7 @@ export const DocumentEditor = () => {
         const onSync = (isSynced: boolean) => {
             if (isSynced && editorRef.current) {
                 isRemoteUpdate.current = true;
-                editorRef.current.innerHTML = ytext.toString();
+                editorRef.current.innerHTML = sanitizeEditorHtml(ytext.toString());
                 isRemoteUpdate.current = false;
                 const savedTitle = ymeta.get("title") as string | undefined;
                 if (savedTitle) setDocTitle(savedTitle);
@@ -94,7 +102,7 @@ export const DocumentEditor = () => {
                 const remoteContent = ytext.toString();
                 if (editorRef.current.innerHTML !== remoteContent) {
                     isRemoteUpdate.current = true;
-                    editorRef.current.innerHTML = remoteContent;
+                    editorRef.current.innerHTML = sanitizeEditorHtml(remoteContent);
                     isRemoteUpdate.current = false;
                 }
             }
@@ -143,11 +151,30 @@ export const DocumentEditor = () => {
         if (isRemoteUpdate.current || !ydocRef.current) return;
         const ydoc = ydocRef.current;
         const ytext = ydoc.getText("document");
-        const newValue = editorRef.current?.innerHTML || "";
+        const newValue = sanitizeEditorHtml(editorRef.current?.innerHTML || "");
+        const oldValue = ytext.toString();
+
+        let start = 0;
+        while (
+            start < oldValue.length
+            && start < newValue.length
+            && oldValue[start] === newValue[start]
+        ) start++;
+
+        let oldEnd = oldValue.length;
+        let newEnd = newValue.length;
+        while (
+            oldEnd > start
+            && newEnd > start
+            && oldValue[oldEnd - 1] === newValue[newEnd - 1]
+        ) {
+            oldEnd--;
+            newEnd--;
+        }
 
         ydoc.transact(() => {
-            ytext.delete(0, ytext.length);
-            ytext.insert(0, newValue);
+            if (oldEnd > start) ytext.delete(start, oldEnd - start);
+            if (newEnd > start) ytext.insert(start, newValue.slice(start, newEnd));
         });
     };
 

@@ -49,15 +49,25 @@ wss.on("connection", (ws, req) => {
     try {
         console.log("Connection Established");
         const queryParams = new URLSearchParams(req.url?.split("?")[1]);
-        let roomId = queryParams.get("roomId");
+        const requestedRoomId = queryParams.get("roomId");
+        let roomId = "";
         const userId = queryParams.get("id");
         const name = queryParams.get("name");
 
-        if (!roomId || roomId === "" || !rooms[roomId]) {
-            if (!roomId) roomId = generateRoomId();
+        if (!requestedRoomId || requestedRoomId.trim() === "") {
+            roomId = generateRoomId();
             rooms[roomId] = [];
             ws.send(JSON.stringify({ isNewRoom: true, type: "roomId", roomId, message: `Created new room` }));
+        } else if (!rooms[requestedRoomId]) {
+            ws.send(JSON.stringify({
+                type: "roomNotFound",
+                roomId: requestedRoomId,
+                message: `Room "${requestedRoomId}" does not exist.`,
+            }));
+            ws.close(1008, "Room not found");
+            return;
         } else {
+            roomId = requestedRoomId;
             ws.send(JSON.stringify({ isNewRoom: false, type: "roomId", roomId, message: `Joined room` }));
         }
 

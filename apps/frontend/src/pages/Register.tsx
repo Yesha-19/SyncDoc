@@ -40,41 +40,52 @@ export const Register = () => {
         const currentUserId = user.id || generateId();
         const finalRoomId = overrideRoomId !== undefined ? overrideRoomId : roomId;
 
-        if (!socket || socket.readyState === WebSocket.CLOSED) {
-            const ws = new WebSocket(`${import.meta.env.VITE_WEBSOCKET_SERVER_URL}?roomId=${finalRoomId}&id=${currentUserId}&name=${name}`);
-            setSocket(ws);
+        if (socket && socket.readyState !== WebSocket.CLOSED) {
+            socket.close();
+        }
 
-            ws.onopen = () => {
-                console.log("Connected to WebSocket");
+        const ws = new WebSocket(`${import.meta.env.VITE_WEBSOCKET_SERVER_URL}?roomId=${finalRoomId}&id=${currentUserId}&name=${encodeURIComponent(name)}`);
+        setSocket(ws);
+
+        ws.onopen = () => {
+            console.log("Connected to WebSocket");
+        }
+
+        ws.onmessage = (event) => {
+            let data;
+            try {
+                data = JSON.parse(event.data);
+            } catch {
+                return;
             }
 
-            ws.onmessage = (event) => {
-                const data = JSON.parse(event.data);
-
-                if (data.type == "roomId") {
-                    setRoomId(data.roomId);
-                    setUser({
-                        id: currentUserId,
-                        name: name,
-                        roomId: data.roomId
-                    });
-                    setLoading(false);
-                    // Navigate into the document editor room
-                    navigate("/doc/" + data.roomId);
-                }
-            };
-
-            ws.onerror = (error) => {
-                console.error("WebSocket Error:", error);
-                alert("Failed to connect to the server. Please make sure the WebSocket server is running.");
+            if (data.type == "roomNotFound") {
+                alert(data.message || "The room code does not exist.");
                 setLoading(false);
-            };
-
-            ws.onclose = () => {
-                console.log("WebSocket connection closed from register page");
-                setLoading(false);
+                ws.close();
+                return;
             }
-        } else {
+
+            if (data.type == "roomId") {
+                setRoomId(data.roomId);
+                setUser({
+                    id: currentUserId,
+                    name: name,
+                    roomId: data.roomId
+                });
+                setLoading(false);
+                navigate("/doc/" + data.roomId);
+            }
+        };
+
+        ws.onerror = (error) => {
+            console.error("WebSocket Error:", error);
+            alert("Failed to connect to the server. Please make sure the WebSocket server is running.");
+            setLoading(false);
+        };
+
+        ws.onclose = () => {
+            console.log("WebSocket connection closed");
             setLoading(false);
         }
     }

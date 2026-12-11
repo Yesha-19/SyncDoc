@@ -16,6 +16,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "docx": "^9.16.2",
+    "dompurify": "^3.5.1",
     "framer-motion": "^12.15.0",
     "jspdf": "^4.2.1",
     "lucide-react": "^0.511.0",
@@ -31,6 +32,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.25.0",
+    "@types/dompurify": "^3.0.5",
     "@types/node": "^22.15.29",
     "@types/react": "^18.2.42",
     "@types/react-dom": "^18.2.42",
