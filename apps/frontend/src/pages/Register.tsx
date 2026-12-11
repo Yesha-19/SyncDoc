@@ -14,37 +14,78 @@ export const Register = () => {
     // --- LOCAL STATE ---
     const [name, setName] = useState<string>("");
     const [roomId, setRoomId] = useState<string>("");
+    const [email, setEmail] = useState<string>("");
+    const [password, setPassword] = useState<string>("");
+    const [authMode, setAuthMode] = useState<"login" | "register">("register");
     const [loading, setLoading] = useState<boolean>(false);
 
     // --- GLOBAL STATE (RECOIL) ---
     const [socket, setSocket] = useRecoilState<WebSocket | null>(socketAtom);
-    const [user, setUser] = useRecoilState(userAtom);
+    const [, setUser] = useRecoilState(userAtom);
 
     // --- ROUTER HOOKS ---
     const params = useParams();
     const navigate = useNavigate();
 
-    function generateId() {
-        const id = Math.floor(Math.random() * 100000);
-        return id.toString();
-    }
-
-    // --- CORE LOGIC: WEBSOCKET CONNECTION ---
-    const initializeSocket = (overrideRoomId?: string) => {
-        if (name == "") {
-            alert("Please enter a name to continue");
-            return;
+    const authenticate = async () => {
+        const normalizedEmail = email.trim().toLowerCase();
+        if (!normalizedEmail || !password) {
+            alert("Email and password are required.");
+            return null;
+        }
+        if (authMode === "register" && name.trim() === "") {
+            alert("Please enter a name.");
+            return null;
+        }
+        if (password.length < 8) {
+            alert("Password must be at least 8 characters.");
+            return null;
         }
 
+        const apiUrl = import.meta.env.VITE_API_SERVER_URL || "http://localhost:5000";
+        const endpoint = authMode === "register" ? "/api/auth/register" : "/api/auth/login";
+        const response = await fetch(`${apiUrl}${endpoint}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: name.trim(), email: normalizedEmail, password }),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+            alert(data.message || "Authentication failed.");
+            return null;
+        }
+
+        localStorage.setItem("syncdoc-token", data.token);
+        localStorage.setItem("syncdoc-user-id", data.user.id);
+        localStorage.setItem("syncdoc-user-name", data.user.name);
+        localStorage.setItem("syncdoc-user-email", data.user.email);
+        setUser({
+            id: data.user.id,
+            name: data.user.name,
+            email: data.user.email,
+            token: data.token,
+            roomId: "",
+        });
+        return data;
+    };
+
+    // --- CORE LOGIC: WEBSOCKET CONNECTION ---
+    const initializeSocket = async (overrideRoomId?: string) => {
         setLoading(true);
-        const currentUserId = user.id || generateId();
+        const authenticated = await authenticate();
+        if (!authenticated) {
+            setLoading(false);
+            return;
+        }
+        const currentUserId = authenticated.user.id;
         const finalRoomId = overrideRoomId !== undefined ? overrideRoomId : roomId;
+        const token = authenticated.token;
 
         if (socket && socket.readyState !== WebSocket.CLOSED) {
             socket.close();
         }
 
-        const ws = new WebSocket(`${import.meta.env.VITE_WEBSOCKET_SERVER_URL}?roomId=${finalRoomId}&id=${currentUserId}&name=${encodeURIComponent(name)}`);
+        const ws = new WebSocket(`${import.meta.env.VITE_WEBSOCKET_SERVER_URL}?roomId=${finalRoomId}&token=${encodeURIComponent(token)}&id=${currentUserId}`);
         setSocket(ws);
 
         ws.onopen = () => {
@@ -70,7 +111,9 @@ export const Register = () => {
                 setRoomId(data.roomId);
                 setUser({
                     id: currentUserId,
-                    name: name,
+                    name: authenticated.user.name,
+                    email: authenticated.user.email,
+                    token,
                     roomId: data.roomId
                 });
                 setLoading(false);
@@ -153,9 +196,28 @@ export const Register = () => {
                                 <div className="mb-7 hidden lg:block"><h2 className="text-2xl font-extrabold tracking-tight text-white">Enter your workspace</h2><p className="mt-2 text-sm text-slate-400">Add your details to start collaborating.</p></div>
                                 <div className="space-y-5">
 
+                                    <div className="grid grid-cols-2 rounded-xl border border-white/10 bg-[#080e1b]/60 p-1">
+                                        <button
+                                            type="button"
+                                            onClick={() => setAuthMode("login")}
+                                            className={`rounded-lg py-2 text-xs font-bold transition ${authMode === "login" ? "bg-cyan-400 text-slate-950" : "text-slate-400 hover:text-white"}`}
+                                        >
+                                            Sign in
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setAuthMode("register")}
+                                            className={`rounded-lg py-2 text-xs font-bold transition ${authMode === "register" ? "bg-cyan-400 text-slate-950" : "text-slate-400 hover:text-white"}`}
+                                        >
+                                            Create account
+                                        </button>
+                                    </div>
+
                                     {/* Name Input */}
                                     <div>
-                                        <label htmlFor="name" className="mb-2 block text-sm font-bold text-slate-200">Your name</label>
+                                        <label htmlFor="name" className="mb-2 block text-sm font-bold text-slate-200">
+                                            {authMode === "register" ? "Your name" : "Display name"}
+                                        </label>
                                         <div className="relative">
                                             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
                                                 <FiUser className="text-slate-500" />
@@ -169,6 +231,32 @@ export const Register = () => {
                                                 className="h-12 rounded-xl border-white/10 bg-[#080e1b]/80 pl-10 text-white placeholder:text-slate-600 focus-visible:border-cyan-300/50 focus-visible:ring-cyan-300/20"
                                             />
                                         </div>
+                                    </div>
+
+                                    <div>
+                                        <label htmlFor="email" className="mb-2 block text-sm font-bold text-slate-200">Email</label>
+                                        <Input
+                                            id="email"
+                                            type="email"
+                                            autoComplete="email"
+                                            placeholder="you@example.com"
+                                            value={email}
+                                            onChange={(e) => setEmail(e.target.value)}
+                                            className="h-12 rounded-xl border-white/10 bg-[#080e1b]/80 text-white placeholder:text-slate-600 focus-visible:border-cyan-300/50 focus-visible:ring-cyan-300/20"
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <label htmlFor="password" className="mb-2 block text-sm font-bold text-slate-200">Password</label>
+                                        <Input
+                                            id="password"
+                                            type="password"
+                                            autoComplete={authMode === "register" ? "new-password" : "current-password"}
+                                            placeholder="Minimum 8 characters"
+                                            value={password}
+                                            onChange={(e) => setPassword(e.target.value)}
+                                            className="h-12 rounded-xl border-white/10 bg-[#080e1b]/80 text-white placeholder:text-slate-600 focus-visible:border-cyan-300/50 focus-visible:ring-cyan-300/20"
+                                        />
                                     </div>
 
                                     {/* Room ID Input */}
@@ -194,7 +282,7 @@ export const Register = () => {
                                     <div className="space-y-3 pt-2">
                                         <Button
                                             className="h-12 w-full rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 font-extrabold text-slate-950 shadow-lg shadow-cyan-950/30 transition-all duration-200 hover:-translate-y-0.5 hover:from-cyan-300 hover:to-blue-400 flex items-center justify-center gap-2"
-                                            disabled={loading || !name}
+                                            disabled={loading || !email || !password || (authMode === "register" && !name)}
                                             onClick={handleNewRoom}
                                         >
                                             <FiFileText className="h-4 w-4" />
@@ -203,7 +291,7 @@ export const Register = () => {
 
                                         <Button
                                             className="h-12 w-full rounded-xl border border-white/10 bg-white/[.055] font-bold text-white transition-all duration-200 hover:border-white/20 hover:bg-white/[.09] flex items-center justify-center gap-2"
-                                            disabled={loading || !roomId || !name}
+                                            disabled={loading || !roomId || !email || !password || (authMode === "register" && !name)}
                                             onClick={handleJoinRoom}
                                         >
                                             <FiUsers className="h-4 w-4" />

@@ -7,6 +7,7 @@ import {
     Download,
     FileText,
     Highlighter,
+    LogOut,
     Minus,
     Palette,
     Plus,
@@ -49,8 +50,8 @@ const YJS_SERVER_URL =
 export const DocumentEditor = () => {
     const { roomId = "" } = useParams();
     const navigate = useNavigate();
-    const [socket] = useRecoilState<WebSocket | null>(socketAtom);
-    const [user] = useRecoilState(userAtom);
+    const [socket, setSocket] = useRecoilState<WebSocket | null>(socketAtom);
+    const [user, setUser] = useRecoilState(userAtom);
     const [users, setUsers] = useRecoilState<any[]>(connectedUsersAtom);
 
     const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -80,7 +81,13 @@ export const DocumentEditor = () => {
         const ytext = ydoc.getText("document");
         const ymeta = ydoc.getMap("meta");
 
-        const provider = new WebsocketProvider(YJS_SERVER_URL, roomId, ydoc);
+        const token = user.token || localStorage.getItem("syncdoc-token") || "";
+        const provider = new WebsocketProvider(
+            YJS_SERVER_URL,
+            roomId,
+            ydoc,
+            { params: { token } }
+        );
         ydocRef.current = ydoc;
         providerRef.current = provider;
 
@@ -123,7 +130,7 @@ export const DocumentEditor = () => {
             provider.destroy();
             ydoc.destroy();
         };
-    }, [roomId]);
+    }, [roomId, user.token]);
 
     // ── WebSocket (presence + chat) ────────────────────────────────────────────
     useEffect(() => {
@@ -286,6 +293,17 @@ export const DocumentEditor = () => {
         await navigator.clipboard.writeText(roomId);
         setCopied(true);
         setTimeout(() => setCopied(false), 1200);
+    };
+
+    const logout = () => {
+        if (socket) socket.close();
+        setSocket(null);
+        setUser({ id: "", name: "", email: "", token: "", roomId: "" });
+        localStorage.removeItem("syncdoc-token");
+        localStorage.removeItem("syncdoc-user-id");
+        localStorage.removeItem("syncdoc-user-name");
+        localStorage.removeItem("syncdoc-user-email");
+        navigate("/start");
     };
 
     const getDocumentContent = () =>
@@ -571,6 +589,12 @@ export const DocumentEditor = () => {
                         className="flex items-center gap-2 rounded-lg border border-white/10 px-3 py-2 text-xs hover:bg-white/10 transition-colors"
                     >
                         <Copy size={14} /> {copied ? "Copied!" : "Copy room"}
+                    </button>
+                    <button
+                        onClick={logout}
+                        className="flex items-center gap-2 rounded-lg border border-rose-300/15 px-3 py-2 text-xs text-rose-200 hover:bg-rose-400/10 transition-colors"
+                    >
+                        <LogOut size={14} /> Logout
                     </button>
                     <span className="flex items-center gap-1 text-xs text-slate-400">
                         <Users size={14} /> {users.length}

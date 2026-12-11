@@ -2,15 +2,171 @@ import http from "http";
 import { WebSocketServer } from "ws";
 import requestRouter from "./routers/router";
 import dotenv from "dotenv";
+import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
+import fs from "fs";
+import path from "path";
+import crypto from "crypto";
 const { str10_36 } = require("hyperdyperid/lib/str10_36");
 const { setupWSConnection } = require("y-websocket/bin/utils");
 
 dotenv.config();
 
-const server = http.createServer();
+const readJsonBody = (req: http.IncomingMessage) =>
+    new Promise<Record<string, any>>((resolve, reject) => {
+        let body = "";
+        req.on("data", chunk => { body += chunk.toString(); });
+        req.on("end", () => {
+            try {
+                resolve(body ? JSON.parse(body) : {});
+            } catch {
+                reject(new Error("Invalid JSON"));
+            }
+        });
+        req.on("error", reject);
+    });
+
+const sendJson = (res: http.ServerResponse, status: number, payload: unknown) => {
+    res.writeHead(status, {
+        "Content-Type": "application/json",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    });
+    res.end(JSON.stringify(payload));
+};
+
+const server = http.createServer(async (req, res) => {
+    if (req.method === "OPTIONS") {
+        res.writeHead(204, {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Headers": "Content-Type, Authorization",
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        });
+        res.end();
+        return;
+    }
+
+    try {
+        const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+
+        if (req.method === "POST" && url.pathname === "/api/auth/register") {
+            const body = await readJsonBody(req);
+            const name = String(body.name || "").trim();
+            const email = String(body.email || "").trim().toLowerCase();
+            const password = String(body.password || "");
+
+            if (!name || !email || password.length < 8) {
+                sendJson(res, 400, { message: "Name, email, and an 8-character password are required." });
+                return;
+            }
+            if (accounts.some(account => account.email === email)) {
+                sendJson(res, 409, { message: "An account with this email already exists." });
+                return;
+            }
+
+            const account: Account = {
+                id: crypto.randomUUID(),
+                name,
+                email,
+                passwordHash: await bcrypt.hash(password, 12),
+            };
+            accounts.push(account);
+            saveAccounts();
+            sendJson(res, 201, {
+                token: createToken(account),
+                user: { id: account.id, name: account.name, email: account.email },
+            });
+            return;
+        }
+
+        if (req.method === "POST" && url.pathname === "/api/auth/login") {
+            const body = await readJsonBody(req);
+            const email = String(body.email || "").trim().toLowerCase();
+            const password = String(body.password || "");
+            const account = accounts.find(item => item.email === email);
+
+            if (!account || !(await bcrypt.compare(password, account.passwordHash))) {
+                sendJson(res, 401, { message: "Invalid email or password." });
+                return;
+            }
+            sendJson(res, 200, {
+                token: createToken(account),
+                user: { id: account.id, name: account.name, email: account.email },
+            });
+            return;
+        }
+
+        if (req.method === "GET" && url.pathname === "/api/auth/me") {
+            const token = req.headers.authorization?.replace(/^Bearer\s+/i, "") || "";
+            const payload = verifyToken(token);
+            if (!payload?.sub) {
+                sendJson(res, 401, { message: "Authentication required." });
+                return;
+            }
+            const account = accounts.find(item => item.id === payload.sub);
+            if (!account) {
+                sendJson(res, 401, { message: "Account no longer exists." });
+                return;
+            }
+            sendJson(res, 200, {
+                user: { id: account.id, name: account.name, email: account.email },
+            });
+            return;
+        }
+
+        sendJson(res, 404, { message: "Not found." });
+    } catch (error) {
+        sendJson(res, 400, {
+            message: error instanceof Error ? error.message : "Request failed.",
+        });
+    }
+});
 const wss = new WebSocketServer({ server });
 
 const rooms: any = {};
+const roomOwners: Record<string, string> = {};
+const accountsFile = path.join(process.cwd(), "data", "accounts.json");
+
+interface Account {
+    id: string;
+    name: string;
+    email: string;
+    passwordHash: string;
+}
+
+const accounts: Account[] = (() => {
+    try {
+        if (fs.existsSync(accountsFile)) {
+            return JSON.parse(fs.readFileSync(accountsFile, "utf8"));
+        }
+    } catch (error) {
+        console.error("Failed to load accounts:", error);
+    }
+    return [];
+})();
+
+const jwtSecret = process.env.JWT_SECRET || crypto.randomBytes(48).toString("hex");
+
+function saveAccounts() {
+    fs.mkdirSync(path.dirname(accountsFile), { recursive: true });
+    fs.writeFileSync(accountsFile, JSON.stringify(accounts, null, 2));
+}
+
+function createToken(account: Account) {
+    return jwt.sign(
+        { sub: account.id, email: account.email, name: account.name },
+        jwtSecret,
+        { expiresIn: "7d" }
+    );
+}
+
+function verifyToken(token: string) {
+    try {
+        return jwt.verify(token, jwtSecret) as jwt.JwtPayload;
+    } catch {
+        return null;
+    }
+}
 
 function generateRoomId() {
     return str10_36();
@@ -50,13 +206,23 @@ wss.on("connection", (ws, req) => {
         console.log("Connection Established");
         const queryParams = new URLSearchParams(req.url?.split("?")[1]);
         const requestedRoomId = queryParams.get("roomId");
+        const token = queryParams.get("token");
+        const payload = token ? verifyToken(token) : null;
+        const authenticatedUserId = payload?.sub ? String(payload.sub) : null;
+        const authenticatedName = typeof payload?.name === "string" ? payload.name : "";
         let roomId = "";
-        const userId = queryParams.get("id");
-        const name = queryParams.get("name");
+        const userId = authenticatedUserId;
+        const name = authenticatedName;
+
+        if (!authenticatedUserId) {
+            ws.close(1008, "Authentication required");
+            return;
+        }
 
         if (!requestedRoomId || requestedRoomId.trim() === "") {
             roomId = generateRoomId();
             rooms[roomId] = [];
+            roomOwners[roomId] = authenticatedUserId;
             ws.send(JSON.stringify({ isNewRoom: true, type: "roomId", roomId, message: `Created new room` }));
         } else if (!rooms[requestedRoomId]) {
             ws.send(JSON.stringify({
@@ -101,6 +267,7 @@ wss.on("connection", (ws, req) => {
 
             if (rooms[roomId!].length === 0) {
                 delete rooms[roomId!];
+                delete roomOwners[roomId!];
             }
         });
     } catch (err) {
@@ -115,7 +282,22 @@ server.listen(WS_PORT, "0.0.0.0", () => {
 
 const yjsServer = http.createServer();
 const yjsWss = new WebSocketServer({ server: yjsServer });
-yjsWss.on("connection", setupWSConnection);
+yjsWss.on("connection", (ws, req) => {
+    try {
+        const url = new URL(req.url || "/", "http://localhost");
+        const token = url.searchParams.get("token");
+        const roomId = url.pathname.split("/").filter(Boolean).pop() || "";
+        const payload = token ? verifyToken(token) : null;
+
+        if (!payload?.sub || !roomId || !rooms[roomId]) {
+            ws.close(1008, "Unauthorized room access");
+            return;
+        }
+        setupWSConnection(ws, req);
+    } catch {
+        ws.close(1008, "Unauthorized room access");
+    }
+});
 yjsServer.listen(5001, "0.0.0.0", () => {
     console.log("Yjs WebSocket server started on port 5001");
 });

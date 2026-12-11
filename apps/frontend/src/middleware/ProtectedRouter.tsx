@@ -7,7 +7,7 @@ const ProtectedRouter = ( {children} : {children : React.ReactNode}) => {
 
     const params = useParams();
     return (
-        user.id != "" && user.roomId != "" ? children : <Navigate to={`/${params.roomId}`}/>
+        user.id != "" && user.token != "" && user.roomId != "" ? children : <Navigate to={`/${params.roomId}`}/>
     )
 };
 

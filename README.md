@@ -6,6 +6,9 @@ DocSync is a real-time collaborative document workspace for creating documents, 
 
 - Real-time collaborative document editing with Yjs
 - Live room presence
+- Email/password account authentication
+- JWT-protected room and Yjs connections
+- Room ownership and authorized room joining
 - Group chat with image attachment support
 - Editable document title
 - Copy room link or room code
@@ -60,13 +63,14 @@ Create `apps/frontend/.env.local`:
 ```env
 VITE_WEBSOCKET_SERVER_URL=ws://localhost:5000
 VITE_YJS_SERVER_URL=ws://localhost:5001
+VITE_API_SERVER_URL=http://localhost:5000
 ```
 
 Create `apps/websocket-server/.env`:
 
 ```env
 PORT=5000
-YJS_PORT=5001
+JWT_SECRET=replace-with-a-long-random-secret
 ```
 
 ## Run Locally
