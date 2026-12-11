@@ -61,9 +61,9 @@ npm install
 Create `apps/frontend/.env.local`:
 
 ```env
-VITE_WEBSOCKET_SERVER_URL=ws://localhost:5000
-VITE_YJS_SERVER_URL=ws://localhost:5001
 VITE_API_SERVER_URL=http://localhost:5000
+VITE_WEBSOCKET_SERVER_URL=ws://localhost:5000
+VITE_YJS_SERVER_URL=ws://localhost:5000/yjs
 ```
 
 Create `apps/websocket-server/.env`:

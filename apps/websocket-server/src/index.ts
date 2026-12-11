@@ -121,7 +121,7 @@ const server = http.createServer(async (req, res) => {
         });
     }
 });
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({ noServer: true });
 
 const rooms: any = {};
 const roomOwners: Record<string, string> = {};
@@ -280,8 +280,7 @@ server.listen(WS_PORT, "0.0.0.0", () => {
     console.log(`WebSocket server started on port ${WS_PORT}`);
 });
 
-const yjsServer = http.createServer();
-const yjsWss = new WebSocketServer({ server: yjsServer });
+const yjsWss = new WebSocketServer({ noServer: true });
 yjsWss.on("connection", (ws, req) => {
     try {
         const url = new URL(req.url || "/", "http://localhost");
@@ -293,11 +292,23 @@ yjsWss.on("connection", (ws, req) => {
             ws.close(1008, "Unauthorized room access");
             return;
         }
-        setupWSConnection(ws, req);
+        setupWSConnection(ws, req, { docName: roomId });
     } catch {
         ws.close(1008, "Unauthorized room access");
     }
 });
-yjsServer.listen(5001, "0.0.0.0", () => {
-    console.log("Yjs WebSocket server started on port 5001");
+
+server.on("upgrade", (req, socket, head) => {
+    const pathname = new URL(req.url || "/", "http://localhost").pathname;
+
+    if (pathname.startsWith("/yjs/")) {
+        yjsWss.handleUpgrade(req, socket, head, ws => {
+            yjsWss.emit("connection", ws, req);
+        });
+        return;
+    }
+
+    wss.handleUpgrade(req, socket, head, ws => {
+        wss.emit("connection", ws, req);
+    });
 });

@@ -10,5 +10,23 @@
     "name": "Nisha",
     "email": "nisha123@gmail.com",
     "passwordHash": "$2b$12$BLr1zELyAJ2gafvFXdsfpOT.navwF5NvW3NPqpl0vU2h3SY75jIXK"
+  },
+  {
+    "id": "a0c5b72e-2a7d-44dd-801c-446b10fb406a",
+    "name": "Yesha",
+    "email": "yesha1234@gmail.com",
+    "passwordHash": "$2b$12$8J0GseIkQxyOYsKaJReCHOxYFJEBauhL7YyA5xxiglbfeVYwryzlm"
+  },
+  {
+    "id": "9b469954-72e7-48ab-a937-b85ff4751daf",
+    "name": "testing",
+    "email": "yeshakatrodiya988@gmail.com",
+    "passwordHash": "$2b$12$PM1zfw2vAWRlcNUwupzc5OGrBt3/6CCdM7mvtTzEzmLHhlK4hk5Pa"
+  },
+  {
+    "id": "e20430ae-61a9-4f83-ba4f-1a33ba812ab3",
+    "name": "Hina",
+    "email": "hina123@gmail.com",
+    "passwordHash": "$2b$12$iotbxnzFSqHs5bYE0YoBr.mQ8xJwIC4vlRNgbdKTgOhMRXjVoyLIq"
   }
 ]

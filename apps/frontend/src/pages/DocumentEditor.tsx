@@ -45,7 +45,7 @@ import {
 } from "../components/ui/dropdown-menu";
 
 const YJS_SERVER_URL =
-    import.meta.env.VITE_YJS_SERVER_URL || "ws://localhost:5001";
+    import.meta.env.VITE_YJS_SERVER_URL || "ws://localhost:5000/yjs";
 
 export const DocumentEditor = () => {
     const { roomId = "" } = useParams();

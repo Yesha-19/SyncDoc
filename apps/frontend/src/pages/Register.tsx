@@ -1,5 +1,5 @@
 // --- IMPORTS ---
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRecoilState } from 'recoil';
 import { userAtom } from '../atoms/userAtom';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -18,6 +18,8 @@ export const Register = () => {
     const [password, setPassword] = useState<string>("");
     const [authMode, setAuthMode] = useState<"login" | "register">("register");
     const [loading, setLoading] = useState<boolean>(false);
+    const connectionTimeoutRef = useRef<number | null>(null);
+    const roomResponseReceivedRef = useRef(false);
 
     // --- GLOBAL STATE (RECOIL) ---
     const [socket, setSocket] = useRecoilState<WebSocket | null>(socketAtom);
@@ -72,7 +74,17 @@ export const Register = () => {
     // --- CORE LOGIC: WEBSOCKET CONNECTION ---
     const initializeSocket = async (overrideRoomId?: string) => {
         setLoading(true);
-        const authenticated = await authenticate();
+        roomResponseReceivedRef.current = false;
+
+        let authenticated;
+        try {
+            authenticated = await authenticate();
+        } catch (error) {
+            console.error("[DocSync] Authentication request failed", error);
+            alert("Could not reach the authentication server.");
+            setLoading(false);
+            return;
+        }
         if (!authenticated) {
             setLoading(false);
             return;
@@ -80,27 +92,53 @@ export const Register = () => {
         const currentUserId = authenticated.user.id;
         const finalRoomId = overrideRoomId !== undefined ? overrideRoomId : roomId;
         const token = authenticated.token;
+        const websocketUrl = import.meta.env.VITE_WEBSOCKET_SERVER_URL || "ws://localhost:5000";
+        const websocketBase = websocketUrl.replace(/\/+$/, "");
+        const applicationUrl = websocketBase.endsWith("/app")
+            ? websocketBase
+            : `${websocketBase}/app`;
+        const connectionUrl = `${applicationUrl}?roomId=${encodeURIComponent(finalRoomId)}&token=${encodeURIComponent(token)}&id=${encodeURIComponent(currentUserId)}`;
 
         if (socket && socket.readyState !== WebSocket.CLOSED) {
             socket.close();
         }
 
-        const ws = new WebSocket(`${import.meta.env.VITE_WEBSOCKET_SERVER_URL}?roomId=${finalRoomId}&token=${encodeURIComponent(token)}&id=${currentUserId}`);
+        console.log("[DocSync] Connecting to room WebSocket", {
+            url: websocketUrl,
+            requestedRoomId: finalRoomId || null,
+            creatingNewRoom: finalRoomId === "",
+        });
+        const ws = new WebSocket(connectionUrl);
         setSocket(ws);
 
         ws.onopen = () => {
-            console.log("Connected to WebSocket");
+            console.log("[DocSync] Application WebSocket opened", ws.url);
+            connectionTimeoutRef.current = window.setTimeout(() => {
+                if (!roomResponseReceivedRef.current) {
+                    console.error("[DocSync] Timed out waiting for room response");
+                    alert("The server did not return a room. Please try again.");
+                    ws.close(1000, "Room response timeout");
+                    setLoading(false);
+                }
+            }, 10000);
         }
 
         ws.onmessage = (event) => {
             let data;
             try {
                 data = JSON.parse(event.data);
-            } catch {
+                console.log("[DocSync] Application WebSocket message", data);
+            } catch (error) {
+                console.error("[DocSync] Could not parse WebSocket message", event.data, error);
                 return;
             }
 
             if (data.type == "roomNotFound") {
+                roomResponseReceivedRef.current = true;
+                if (connectionTimeoutRef.current !== null) {
+                    clearTimeout(connectionTimeoutRef.current);
+                }
+                console.warn("[DocSync] Room was not found", data.roomId);
                 alert(data.message || "The room code does not exist.");
                 setLoading(false);
                 ws.close();
@@ -108,27 +146,54 @@ export const Register = () => {
             }
 
             if (data.type == "roomId") {
-                setRoomId(data.roomId);
+                roomResponseReceivedRef.current = true;
+                if (connectionTimeoutRef.current !== null) {
+                    clearTimeout(connectionTimeoutRef.current);
+                }
+                const receivedRoomId = typeof data.roomId === "string" ? data.roomId.trim() : "";
+                console.log("[DocSync] Received roomId", receivedRoomId);
+                if (!receivedRoomId) {
+                    console.error("[DocSync] Server returned an empty roomId");
+                    alert("The server did not return a valid room ID.");
+                    setLoading(false);
+                    ws.close();
+                    return;
+                }
+
+                setRoomId(receivedRoomId);
                 setUser({
                     id: currentUserId,
                     name: authenticated.user.name,
                     email: authenticated.user.email,
                     token,
-                    roomId: data.roomId
+                    roomId: receivedRoomId
                 });
                 setLoading(false);
-                navigate("/doc/" + data.roomId);
+                const destination = `/doc/${encodeURIComponent(receivedRoomId)}`;
+                console.log("[DocSync] Navigating to document", destination);
+                navigate(destination);
             }
         };
 
         ws.onerror = (error) => {
-            console.error("WebSocket Error:", error);
+            console.error("[DocSync] Application WebSocket error", error);
+            if (connectionTimeoutRef.current !== null) {
+                clearTimeout(connectionTimeoutRef.current);
+            }
             alert("Failed to connect to the server. Please make sure the WebSocket server is running.");
             setLoading(false);
         };
 
-        ws.onclose = () => {
-            console.log("WebSocket connection closed");
+        ws.onclose = (event) => {
+            console.log("[DocSync] Application WebSocket closed", {
+                code: event.code,
+                reason: event.reason,
+                wasClean: event.wasClean,
+                roomResponseReceived: roomResponseReceivedRef.current,
+            });
+            if (connectionTimeoutRef.current !== null) {
+                clearTimeout(connectionTimeoutRef.current);
+            }
             setLoading(false);
         }
     }
@@ -152,7 +217,12 @@ export const Register = () => {
     // --- INITIALIZATION ---
     useEffect(() => {
         setRoomId(params.roomId || "");
-    }, [])
+        return () => {
+            if (connectionTimeoutRef.current !== null) {
+                clearTimeout(connectionTimeoutRef.current);
+            }
+        };
+    }, [params.roomId])
 
     // --- UI RENDER ---
     return (
