@@ -70,7 +70,7 @@ Create `apps/websocket-server/.env`:
 
 ```env
 PORT=5000
-JWT_SECRET=replace-with-a-long-random-secret
+JWT_SECRET=use-a-long-random-secret-generated-separately-for-production
 ```
 
 ## Run Locally

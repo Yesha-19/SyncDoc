@@ -4,9 +4,10 @@ import requestRouter from "./routers/router";
 import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
-import crypto from "crypto";
+import Database from "better-sqlite3";
 const { str10_36 } = require("hyperdyperid/lib/str10_36");
 const { setupWSConnection } = require("y-websocket/bin/utils");
 
@@ -124,8 +125,25 @@ const server = http.createServer(async (req, res) => {
 const wss = new WebSocketServer({ noServer: true });
 
 const rooms: any = {};
-const roomOwners: Record<string, string> = {};
-const accountsFile = path.join(process.cwd(), "data", "accounts.json");
+const databasePath = process.env.DATABASE_PATH || "./data/syncdoc.db";
+fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+const database = new Database(databasePath);
+
+database.exec(`
+    CREATE TABLE IF NOT EXISTS accounts (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS rooms (
+        room_id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY(owner_id) REFERENCES accounts(id)
+    );
+`);
 
 interface Account {
     id: string;
@@ -134,22 +152,31 @@ interface Account {
     passwordHash: string;
 }
 
-const accounts: Account[] = (() => {
-    try {
-        if (fs.existsSync(accountsFile)) {
-            return JSON.parse(fs.readFileSync(accountsFile, "utf8"));
-        }
-    } catch (error) {
-        console.error("Failed to load accounts:", error);
-    }
-    return [];
-})();
+const accounts: Account[] = (database.prepare(
+    "SELECT id, name, email, password_hash AS passwordHash FROM accounts"
+).all() as Account[]);
 
-const jwtSecret = process.env.JWT_SECRET || crypto.randomBytes(48).toString("hex");
+const roomOwners: Record<string, string> = {};
+(database.prepare("SELECT room_id, owner_id FROM rooms").all() as Array<{
+    room_id: string;
+    owner_id: string;
+}>).forEach(row => {
+    roomOwners[row.room_id] = row.owner_id;
+});
+
+const configuredJwtSecret = process.env.JWT_SECRET;
+if (!configuredJwtSecret) {
+    throw new Error("JWT_SECRET must be configured before starting DocSync.");
+}
+const jwtSecret: string = configuredJwtSecret;
 
 function saveAccounts() {
-    fs.mkdirSync(path.dirname(accountsFile), { recursive: true });
-    fs.writeFileSync(accountsFile, JSON.stringify(accounts, null, 2));
+    const latest = accounts[accounts.length - 1];
+    if (!latest) return;
+    database.prepare(`
+        INSERT OR REPLACE INTO accounts (id, name, email, password_hash)
+        VALUES (?, ?, ?, ?)
+    `).run(latest.id, latest.name, latest.email, latest.passwordHash);
 }
 
 function createToken(account: Account) {
@@ -223,8 +250,11 @@ wss.on("connection", (ws, req) => {
             roomId = generateRoomId();
             rooms[roomId] = [];
             roomOwners[roomId] = authenticatedUserId;
+            database.prepare(
+                "INSERT OR REPLACE INTO rooms (room_id, owner_id) VALUES (?, ?)"
+            ).run(roomId, authenticatedUserId);
             ws.send(JSON.stringify({ isNewRoom: true, type: "roomId", roomId, message: `Created new room` }));
-        } else if (!rooms[requestedRoomId]) {
+        } else if (!rooms[requestedRoomId] && !roomOwners[requestedRoomId]) {
             ws.send(JSON.stringify({
                 type: "roomNotFound",
                 roomId: requestedRoomId,
@@ -234,6 +264,7 @@ wss.on("connection", (ws, req) => {
             return;
         } else {
             roomId = requestedRoomId;
+            if (!rooms[roomId]) rooms[roomId] = [];
             ws.send(JSON.stringify({ isNewRoom: false, type: "roomId", roomId, message: `Joined room` }));
         }
 
@@ -267,7 +298,6 @@ wss.on("connection", (ws, req) => {
 
             if (rooms[roomId!].length === 0) {
                 delete rooms[roomId!];
-                delete roomOwners[roomId!];
             }
         });
     } catch (err) {
@@ -288,7 +318,7 @@ yjsWss.on("connection", (ws, req) => {
         const roomId = url.pathname.split("/").filter(Boolean).pop() || "";
         const payload = token ? verifyToken(token) : null;
 
-        if (!payload?.sub || !roomId || !rooms[roomId]) {
+        if (!payload?.sub || !roomId || (!rooms[roomId] && !roomOwners[roomId])) {
             ws.close(1008, "Unauthorized room access");
             return;
         }
