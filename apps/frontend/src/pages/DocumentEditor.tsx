@@ -1,14 +1,46 @@
 import { useEffect, useRef, useState } from "react";
 import * as Y from "yjs";
 import { WebsocketProvider } from "y-websocket";
-import { Copy, FileText, Users, Wifi, WifiOff } from "lucide-react";
+import {
+    Bold,
+    Copy,
+    Download,
+    FileText,
+    Highlighter,
+    Minus,
+    Palette,
+    Plus,
+    Table as TableIcon,
+    Underline,
+    Users,
+    Wifi,
+    WifiOff,
+} from "lucide-react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useRecoilState } from "recoil";
+import {
+    BorderStyle,
+    Document,
+    Packer,
+    Paragraph,
+    Table as DocxTable,
+    TableCell,
+    TableRow,
+    TextRun,
+    WidthType,
+} from "docx";
+import { jsPDF } from "jspdf";
 import { socketAtom } from "../atoms/socketAtom";
 import { userAtom } from "../atoms/userAtom";
 import { connectedUsersAtom } from "../atoms/connectedUsersAtom";
 import { ChatWindow, type ChatMessage } from "../components/ChatWindow";
 import { UserList } from "../components/UsersList";
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+} from "../components/ui/dropdown-menu";
 
 const YJS_SERVER_URL =
     import.meta.env.VITE_YJS_SERVER_URL || "ws://localhost:5001";
@@ -28,7 +60,7 @@ export const DocumentEditor = () => {
     // Yjs refs for document CRDT
     const ydocRef = useRef<Y.Doc | null>(null);
     const providerRef = useRef<WebsocketProvider | null>(null);
-    const textareaRef = useRef<HTMLTextAreaElement>(null);
+    const editorRef = useRef<HTMLDivElement>(null);
     // Track whether we're applying a remote update to avoid feedback loops
     const isRemoteUpdate = useRef(false);
 
@@ -46,9 +78,9 @@ export const DocumentEditor = () => {
 
         // Hydrate textarea when remote state arrives
         const onSync = (isSynced: boolean) => {
-            if (isSynced && textareaRef.current) {
+            if (isSynced && editorRef.current) {
                 isRemoteUpdate.current = true;
-                textareaRef.current.value = ytext.toString();
+                editorRef.current.innerHTML = ytext.toString();
                 isRemoteUpdate.current = false;
                 const savedTitle = ymeta.get("title") as string | undefined;
                 if (savedTitle) setDocTitle(savedTitle);
@@ -58,17 +90,11 @@ export const DocumentEditor = () => {
 
         // Reflect any remote text changes into the textarea
         const onTextChange = () => {
-            if (textareaRef.current && !isRemoteUpdate.current) {
-                // Check if the change came from a remote peer by comparing
+            if (editorRef.current && !isRemoteUpdate.current) {
                 const remoteContent = ytext.toString();
-                if (textareaRef.current.value !== remoteContent) {
+                if (editorRef.current.innerHTML !== remoteContent) {
                     isRemoteUpdate.current = true;
-                    const selStart = textareaRef.current.selectionStart;
-                    const selEnd = textareaRef.current.selectionEnd;
-                    textareaRef.current.value = remoteContent;
-                    // Restore cursor position as best we can
-                    textareaRef.current.selectionStart = selStart;
-                    textareaRef.current.selectionEnd = selEnd;
+                    editorRef.current.innerHTML = remoteContent;
                     isRemoteUpdate.current = false;
                 }
             }
@@ -113,14 +139,12 @@ export const DocumentEditor = () => {
     }, [navigate, roomId, setUsers, socket]);
 
     // ── Handlers ───────────────────────────────────────────────────────────────
-    const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const handleEditorInput = () => {
         if (isRemoteUpdate.current || !ydocRef.current) return;
         const ydoc = ydocRef.current;
         const ytext = ydoc.getText("document");
-        const newValue = e.target.value;
+        const newValue = editorRef.current?.innerHTML || "";
 
-        // Replace entire Yjs text content with local value
-        // Using a transaction so it's treated as a single atomic op
         ydoc.transact(() => {
             ytext.delete(0, ytext.length);
             ytext.insert(0, newValue);
@@ -135,10 +159,293 @@ export const DocumentEditor = () => {
         }
     };
 
+    const runEditorCommand = (command: string, value?: string) => {
+        editorRef.current?.focus();
+        document.execCommand(command, false, value);
+        handleEditorInput();
+    };
+
+    const insertTable = () => {
+        const rows = window.prompt("Number of rows", "3");
+        const columns = window.prompt("Number of columns", "3");
+        const rowCount = Math.max(1, Math.min(20, Number.parseInt(rows || "3", 10) || 3));
+        const columnCount = Math.max(1, Math.min(20, Number.parseInt(columns || "3", 10) || 3));
+        const body = Array.from({ length: rowCount }, () =>
+            `<tr>${Array.from({ length: columnCount }, () =>
+                `<td style="border:1px solid #64748b;padding:8px;min-width:80px">&nbsp;</td>`
+            ).join("")}</tr>`
+        ).join("");
+
+        runEditorCommand(
+            "insertHTML",
+            `<table style="border-collapse:collapse;width:100%;margin:12px 0">${body}</table><p><br></p>`
+        );
+    };
+
+    const getSelectedTableCell = () => {
+        const selection = window.getSelection();
+        if (!selection?.anchorNode) return null;
+        const node = selection.anchorNode.nodeType === Node.ELEMENT_NODE
+            ? selection.anchorNode as Element
+            : selection.anchorNode.parentElement;
+        return node?.closest("td, th") as HTMLTableCellElement | null;
+    };
+
+    const addTableRow = () => {
+        const cell = getSelectedTableCell();
+        if (!cell) return;
+        const row = cell.parentElement as HTMLTableRowElement;
+        const table = row.closest("table");
+        if (!table) return;
+        const newRow = row.cloneNode(true) as HTMLTableRowElement;
+        Array.from(newRow.cells).forEach(tableCell => {
+            tableCell.innerHTML = "&nbsp;";
+        });
+        row.after(newRow);
+        handleEditorInput();
+    };
+
+    const removeTableRow = () => {
+        const cell = getSelectedTableCell();
+        const row = cell?.parentElement as HTMLTableRowElement | null;
+        if (!row) return;
+        const table = row.closest("table");
+        if (table && table.rows.length > 1) row.remove();
+        handleEditorInput();
+    };
+
+    const addTableColumn = () => {
+        const cell = getSelectedTableCell();
+        if (!cell) return;
+        const row = cell.parentElement as HTMLTableRowElement;
+        const table = row.closest("table");
+        if (!table) return;
+        const columnIndex = Array.from(row.cells).indexOf(cell);
+        Array.from(table.rows).forEach(tableRow => {
+            const newCell = document.createElement(
+                tableRow === table.rows[0] ? "td" : "td"
+            );
+            newCell.innerHTML = "&nbsp;";
+            newCell.style.border = "1px solid #64748b";
+            newCell.style.padding = "8px";
+            newCell.style.minWidth = "80px";
+            if (tableRow.cells[columnIndex + 1]) {
+                tableRow.cells[columnIndex + 1].before(newCell);
+            } else {
+                tableRow.appendChild(newCell);
+            }
+        });
+        handleEditorInput();
+    };
+
+    const removeTableColumn = () => {
+        const cell = getSelectedTableCell();
+        if (!cell) return;
+        const row = cell.parentElement as HTMLTableRowElement;
+        const table = row.closest("table");
+        if (!table) return;
+        const columnIndex = Array.from(row.cells).indexOf(cell);
+        if (columnIndex < 0) return;
+        let canRemove = true;
+        Array.from(table.rows).forEach(tableRow => {
+            if (tableRow.cells.length <= 1) canRemove = false;
+        });
+        if (!canRemove) return;
+        Array.from(table.rows).forEach(tableRow => tableRow.cells[columnIndex]?.remove());
+        handleEditorInput();
+    };
+
     const copyRoom = async () => {
         await navigator.clipboard.writeText(roomId);
         setCopied(true);
         setTimeout(() => setCopied(false), 1200);
+    };
+
+    const getDocumentContent = () =>
+        ydocRef.current?.getText("document").toString()
+        ?? editorRef.current?.innerHTML
+        ?? "";
+
+    const parseDocumentHtml = (html: string) =>
+        new DOMParser().parseFromString(html || "<p></p>", "text/html").body;
+
+    const htmlToDocxChildren = (html: string) => {
+        const body = parseDocumentHtml(html);
+        const children: Array<Paragraph | DocxTable> = [];
+
+        body.childNodes.forEach(node => {
+            if (node.nodeType === Node.TEXT_NODE) {
+                const text = node.textContent?.trim();
+                if (text) children.push(new Paragraph({ children: [new TextRun(text)] }));
+                return;
+            }
+
+            if (!(node instanceof HTMLElement)) return;
+            if (node.tagName === "TABLE") {
+                const rows = Array.from(node.querySelectorAll(":scope > tbody > tr"))
+                    .length
+                    ? Array.from(node.querySelectorAll(":scope > tbody > tr"))
+                    : Array.from(node.querySelectorAll(":scope > tr"));
+
+                children.push(new DocxTable({
+                    width: { size: 100, type: WidthType.PERCENTAGE },
+                    borders: {
+                        top: { style: BorderStyle.SINGLE, size: 1, color: "64748B" },
+                        bottom: { style: BorderStyle.SINGLE, size: 1, color: "64748B" },
+                        left: { style: BorderStyle.SINGLE, size: 1, color: "64748B" },
+                        right: { style: BorderStyle.SINGLE, size: 1, color: "64748B" },
+                        insideHorizontal: { style: BorderStyle.SINGLE, size: 1, color: "64748B" },
+                        insideVertical: { style: BorderStyle.SINGLE, size: 1, color: "64748B" },
+                    },
+                    rows: rows.map(row => new TableRow({
+                        children: Array.from(row.querySelectorAll(":scope > td, :scope > th"))
+                            .map(cell => new TableCell({
+                                children: [new Paragraph({
+                                    children: [new TextRun({
+                                        text: cell.textContent?.trim() || "",
+                                        bold: cell.tagName === "TH",
+                                    })],
+                                })],
+                            })),
+                    })),
+                }));
+                return;
+            }
+
+            if (node.tagName === "BR") {
+                children.push(new Paragraph({}));
+                return;
+            }
+
+            const text = node.textContent?.trim();
+            if (text) {
+                children.push(new Paragraph({
+                    children: [new TextRun({ text })],
+                }));
+            }
+        });
+
+        return children;
+    };
+
+    const getSafeFilename = () =>
+        (docTitle.trim() || "Untitled Document")
+            .replace(/[<>:"/\\|?*\x00-\x1F]/g, "-")
+            .replace(/\s+/g, " ")
+            .slice(0, 100);
+
+    const downloadBlob = (blob: Blob, filename: string) => {
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+    };
+
+    const downloadDocx = async () => {
+        const document = new Document({
+            sections: [{
+                properties: {},
+                children: [
+                    new Paragraph({
+                        children: [new TextRun({
+                            text: docTitle,
+                            bold: true,
+                            size: 32,
+                        })],
+                        spacing: { after: 300 },
+                    }),
+                    ...htmlToDocxChildren(getDocumentContent()),
+                ],
+            }],
+        });
+        const blob = await Packer.toBlob(document);
+        downloadBlob(blob, `${getSafeFilename()}.docx`);
+    };
+
+    const downloadPdf = () => {
+        const pdf = new jsPDF();
+        const pageWidth = pdf.internal.pageSize.getWidth();
+        const leftMargin = 18;
+        const rightMargin = 18;
+        const usableWidth = pageWidth - leftMargin - rightMargin;
+        const lineHeight = 7;
+        let y = 20;
+
+        pdf.setFont("helvetica", "bold");
+        pdf.setFontSize(18);
+        const titleLines = pdf.splitTextToSize(docTitle, usableWidth);
+        pdf.text(titleLines, leftMargin, y);
+        y += titleLines.length * lineHeight + 4;
+
+        pdf.setFont("helvetica", "normal");
+        pdf.setFontSize(11);
+
+        const ensurePageSpace = (height: number) => {
+            if (y + height > pdf.internal.pageSize.getHeight() - 18) {
+                pdf.addPage();
+                y = 20;
+            }
+        };
+
+        const body = parseDocumentHtml(getDocumentContent());
+        body.childNodes.forEach(node => {
+            if (!(node instanceof HTMLElement)) {
+                const text = node.textContent?.trim();
+                if (!text) return;
+                const lines = pdf.splitTextToSize(text, usableWidth);
+                ensurePageSpace(lines.length * lineHeight);
+                pdf.text(lines, leftMargin, y);
+                y += lines.length * lineHeight + 2;
+                return;
+            }
+
+            if (node.tagName === "TABLE") {
+                const rows = node.querySelectorAll("tr");
+                if (!rows.length) return;
+
+                const columnCount = Math.max(
+                    ...Array.from(rows).map(row => row.querySelectorAll("td, th").length)
+                );
+                if (!columnCount) return;
+
+                const cellWidth = usableWidth / columnCount;
+                rows.forEach(row => {
+                    const cells = Array.from(row.querySelectorAll(":scope > td, :scope > th"));
+                    const cellTexts = cells.map(cell =>
+                        pdf.splitTextToSize(cell.textContent?.trim() || " ", cellWidth - 6)
+                    );
+                    const rowHeight = Math.max(
+                        10,
+                        ...cellTexts.map(lines => lines.length * lineHeight + 4)
+                    );
+
+                    ensurePageSpace(rowHeight);
+                    cells.forEach((cell, index) => {
+                        const x = leftMargin + index * cellWidth;
+                        pdf.rect(x, y, cellWidth, rowHeight);
+                        if (cell.tagName === "TH") pdf.setFont("helvetica", "bold");
+                        pdf.text(cellTexts[index], x + 3, y + 6);
+                        if (cell.tagName === "TH") pdf.setFont("helvetica", "normal");
+                    });
+                    y += rowHeight;
+                });
+                y += 4;
+                return;
+            }
+
+            const text = node.textContent?.trim();
+            if (!text) return;
+            const lines = pdf.splitTextToSize(text, usableWidth);
+            ensurePageSpace(lines.length * lineHeight);
+            pdf.text(lines, leftMargin, y);
+            y += lines.length * lineHeight + 2;
+        });
+
+        pdf.save(`${getSafeFilename()}.pdf`);
     };
 
     const sendChat = (text: string, imageUrl?: string) => {
@@ -206,6 +513,32 @@ export const DocumentEditor = () => {
                     </div>
                 </div>
                 <div className="flex items-center gap-2">
+                    <DropdownMenu>
+                        <DropdownMenuTrigger
+                            className="flex items-center gap-2 rounded-lg border border-white/10 px-3 py-2 text-xs hover:bg-white/10 transition-colors"
+                        >
+                            <Download size={14} /> Download
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent
+                            align="end"
+                            className="min-w-40 border-white/10 bg-[#111a2b] text-slate-100"
+                        >
+                            <DropdownMenuItem
+                                onSelect={() => void downloadDocx()}
+                                className="cursor-pointer focus:bg-cyan-400/10 focus:text-cyan-200"
+                            >
+                                <FileText size={14} />
+                                Download as DOCX
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                                onSelect={downloadPdf}
+                                className="cursor-pointer focus:bg-cyan-400/10 focus:text-cyan-200"
+                            >
+                                <FileText size={14} />
+                                Download as PDF
+                            </DropdownMenuItem>
+                        </DropdownMenuContent>
+                    </DropdownMenu>
                     <button
                         onClick={copyRoom}
                         className="flex items-center gap-2 rounded-lg border border-white/10 px-3 py-2 text-xs hover:bg-white/10 transition-colors"
@@ -223,17 +556,108 @@ export const DocumentEditor = () => {
                 {/* Document editor panel */}
                 <section className="min-w-0 overflow-hidden rounded-xl border border-white/10 bg-[#0d1423]">
                     {/* Toolbar */}
-                    <div className="flex items-center gap-2 border-b border-white/10 bg-[#111a2b] px-4 py-3">
-                        <span className="text-xs text-slate-500">Shared document · changes sync in real time</span>
+                    <div className="flex flex-wrap items-center gap-1 border-b border-white/10 bg-[#111a2b] px-4 py-2">
+                        <button
+                            type="button"
+                            onMouseDown={e => e.preventDefault()}
+                            onClick={() => runEditorCommand("bold")}
+                            className="grid h-8 w-8 place-items-center rounded-md text-slate-300 hover:bg-white/10 hover:text-white"
+                            title="Bold"
+                        >
+                            <Bold size={15} />
+                        </button>
+                        <button
+                            type="button"
+                            onMouseDown={e => e.preventDefault()}
+                            onClick={() => runEditorCommand("underline")}
+                            className="grid h-8 w-8 place-items-center rounded-md text-slate-300 hover:bg-white/10 hover:text-white"
+                            title="Underline"
+                        >
+                            <Underline size={15} />
+                        </button>
+                        <label
+                            className="relative grid h-8 w-8 cursor-pointer place-items-center rounded-md text-slate-300 hover:bg-white/10 hover:text-white"
+                            title="Text color"
+                        >
+                            <Palette size={15} />
+                            <input
+                                type="color"
+                                aria-label="Text color"
+                                className="absolute inset-0 cursor-pointer opacity-0"
+                                onInput={e => runEditorCommand("foreColor", e.currentTarget.value)}
+                            />
+                        </label>
+                        <label
+                            className="relative grid h-8 w-8 cursor-pointer place-items-center rounded-md text-slate-300 hover:bg-white/10 hover:text-white"
+                            title="Highlight color"
+                        >
+                            <Highlighter size={15} />
+                            <input
+                                type="color"
+                                defaultValue="#facc15"
+                                aria-label="Highlight color"
+                                className="absolute inset-0 cursor-pointer opacity-0"
+                                onInput={e => runEditorCommand("hiliteColor", e.currentTarget.value)}
+                            />
+                        </label>
+                        <span className="mx-1 h-5 w-px bg-white/10" />
+                        <button
+                            type="button"
+                            onMouseDown={e => e.preventDefault()}
+                            onClick={insertTable}
+                            className="grid h-8 w-8 place-items-center rounded-md text-slate-300 hover:bg-white/10 hover:text-white"
+                            title="Add table"
+                        >
+                            <TableIcon size={15} />
+                        </button>
+                        <button
+                            type="button"
+                            onMouseDown={e => e.preventDefault()}
+                            onClick={addTableRow}
+                            className="flex h-8 items-center gap-1 rounded-md px-2 text-[11px] text-slate-300 hover:bg-white/10 hover:text-white"
+                            title="Add row"
+                        >
+                            <Plus size={14} /> Row
+                        </button>
+                        <button
+                            type="button"
+                            onMouseDown={e => e.preventDefault()}
+                            onClick={removeTableRow}
+                            className="flex h-8 items-center gap-1 rounded-md px-2 text-[11px] text-slate-300 hover:bg-white/10 hover:text-white"
+                            title="Remove row"
+                        >
+                            <Minus size={14} /> Row
+                        </button>
+                        <button
+                            type="button"
+                            onMouseDown={e => e.preventDefault()}
+                            onClick={addTableColumn}
+                            className="flex h-8 items-center gap-1 rounded-md px-2 text-[11px] text-slate-300 hover:bg-white/10 hover:text-white"
+                            title="Add column"
+                        >
+                            <Plus size={14} /> Col
+                        </button>
+                        <button
+                            type="button"
+                            onMouseDown={e => e.preventDefault()}
+                            onClick={removeTableColumn}
+                            className="flex h-8 items-center gap-1 rounded-md px-2 text-[11px] text-slate-300 hover:bg-white/10 hover:text-white"
+                            title="Remove column"
+                        >
+                            <Minus size={14} /> Col
+                        </button>
+                        <span className="ml-auto text-xs text-slate-500">Shared document · changes sync in real time</span>
                         <span className="ml-auto rounded-full bg-emerald-400/10 px-2 py-0.5 text-[10px] font-bold text-emerald-300">LIVE</span>
                     </div>
 
-                    {/* The collaborative textarea */}
-                    <textarea
-                        ref={textareaRef}
-                        onChange={handleTextareaChange}
-                        placeholder="Start writing… your collaborators will see every change instantly."
-                        className="h-[calc(100vh-14rem)] min-h-[480px] w-full resize-none bg-[#0d1423] px-6 py-5 text-sm leading-7 text-slate-200 outline-none placeholder:text-slate-600"
+                    {/* Collaborative rich-text editor */}
+                    <div
+                        ref={editorRef}
+                        contentEditable
+                        suppressContentEditableWarning
+                        onInput={handleEditorInput}
+                        data-placeholder="Start writing… your collaborators will see every change instantly."
+                        className="syncdoc-editor h-[calc(100vh-14rem)] min-h-[480px] w-full overflow-y-auto bg-[#0d1423] px-6 py-5 text-sm leading-7 text-slate-200 outline-none"
                         spellCheck
                     />
                 </section>

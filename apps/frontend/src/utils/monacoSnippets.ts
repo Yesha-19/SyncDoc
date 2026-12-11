@@ -1,4 +1,5 @@
 import type { Monaco } from "@monaco-editor/react";
+import type { editor, Position } from "monaco-editor";
 
 export const registerMonacoSnippets = (monaco: Monaco) => {
     // We maintain a single registration per language to avoid duplicates if re-mounted
@@ -8,7 +9,7 @@ export const registerMonacoSnippets = (monaco: Monaco) => {
         if (registeredLanguages.has(language)) return;
 
         monaco.languages.registerCompletionItemProvider(language, {
-            provideCompletionItems: (model, position) => {
+            provideCompletionItems: (model: editor.ITextModel, position: Position) => {
                 const word = model.getWordUntilPosition(position);
                 const range = {
                     startLineNumber: position.lineNumber,
